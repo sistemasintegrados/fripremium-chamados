@@ -48,6 +48,7 @@ var SESSAO_SEG = 6 * 3600;          // sessão de 6 horas
 var MAX_TENTATIVAS = 5;             // erros de senha antes do bloqueio
 var BLOQUEIO_SEG = 15 * 60;         // bloqueio de 15 minutos
 var MAX_FOTO_BYTES = 3 * 1024 * 1024;
+var MAX_FOTOS = 3;                  // fotos por chamado
 
 /* ===================== SETUP ===================== */
 
@@ -163,7 +164,7 @@ function doPost(e) {
       case 'listar': return json_(listar_(sessao_(req.token)));
       case 'historico': return json_(historico_(sessao_(req.token), req.protocolo));
       case 'atualizar': return json_(atualizar_(sessao_(req.token), req));
-      case 'foto': return json_(foto_(sessao_(req.token), req.protocolo));
+      case 'foto': return json_(foto_(sessao_(req.token), req.protocolo, req.indice));
       case 'marcarComprado': return json_(marcarComprado_(sessao_(req.token), req.ids));
       case 'removerMaterial': return json_(removerMaterial_(sessao_(req.token), req.id));
       case 'addAvulso': return json_(addAvulso_(sessao_(req.token), req));
@@ -215,7 +216,8 @@ function abrir_(r) {
 
 function dadosItem_(r, it) {
   return { local: r.local, detalheLocal: r.detalheLocal, destino: r.destino, setor: r.setor,
-    categoria: it && it.categoria, urgencia: it && it.urgencia, descricao: it && it.descricao, foto: it && it.foto };
+    categoria: it && it.categoria, urgencia: it && it.urgencia, descricao: it && it.descricao,
+    fotos: it && it.fotos, foto: it && it.foto };
 }
 
 function validarChamado_(r, nome) {
@@ -258,8 +260,10 @@ function criarChamado_(r, nome, origem, sufixoHist, lote, emLote) {
   if ((op.categorias[destino] || []).indexOf(categoria) < 0) throw new Error('Categoria inválida.');
   if (URGENCIAS.indexOf(urgencia) < 0) throw new Error('Urgência inválida.');
 
-  var fotoId = '';
-  if (r.foto && r.foto.b64) fotoId = salvarFoto_(r.foto);
+  var fotos = listaFotos_(r);
+  if (fotos.length > MAX_FOTOS) throw new Error('Máximo de ' + MAX_FOTOS + ' fotos por chamado.');
+  var fotoIds = fotos.map(salvarFoto_);
+  var fotoId = fotoIds.join(',');
 
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -277,8 +281,10 @@ function criarChamado_(r, nome, origem, sufixoHist, lote, emLote) {
     garantirCabecalho_(shc);
     shc.appendRow(COLS.map(function (c) { return linha[c]; }));
     registrarHist_(protocolo, nome + sufixoHist, '', 'Aberto', origem === ORIGEM_INTERNA ? 'Chamado aberto pelo responsável' : 'Chamado aberto');
-    if (fotoId) {
-      try { DriveApp.getFileById(fotoId).setName(protocolo + '.jpg'); } catch (e) {}
+    if (fotoIds.length) {
+      fotoIds.forEach(function (id, i) {
+        try { DriveApp.getFileById(id).setName(protocolo + (fotoIds.length > 1 ? '-' + (i + 1) : '') + '.jpg'); } catch (e) {}
+      });
     }
     return { ok: true, protocolo: protocolo };
   } finally {
@@ -316,6 +322,13 @@ function consultar_(protocolo) {
     historico: hist
   };
 }
+
+function listaFotos_(r) {
+  var l = (r.fotos instanceof Array) ? r.fotos : (r.foto ? [r.foto] : []);
+  return l.filter(function (f) { return f && f.b64; });
+}
+
+function idsFotos_(c) { return String(c.FotoId || '').split(',').filter(function (x) { return x; }); }
 
 function salvarFoto_(f) {
   var mime = String(f.mime || 'image/jpeg');
@@ -617,11 +630,13 @@ function removerMaterial_(s, id) {
   }
 }
 
-function foto_(s, protocolo) {
+function foto_(s, protocolo, indice) {
   var achado = buscar_(String(protocolo || '').toUpperCase());
-  if (!achado || !achado.obj.FotoId) return { ok: false, erro: 'Sem foto.' };
+  var ids = achado ? idsFotos_(achado.obj) : [];
+  var idx = Number(indice) || 0;
+  if (!ids[idx]) return { ok: false, erro: 'Sem foto.' };
   if (s.area !== '*' && achado.obj.AreaDestino !== s.area) return { ok: false, erro: 'Sem acesso.' };
-  var blob = DriveApp.getFileById(achado.obj.FotoId).getBlob();
+  var blob = DriveApp.getFileById(ids[idx]).getBlob();
   return { ok: true, mime: blob.getContentType(), b64: Utilities.base64Encode(blob.getBytes()) };
 }
 
@@ -672,7 +687,7 @@ function saida_(c) {
     protocolo: c.Protocolo, dataAbertura: iso_(c.DataAbertura), solicitante: c.Solicitante,
     setorSolicitante: c.SetorSolicitante, local: c.Local, detalheLocal: c.DetalheLocal,
     areaDestino: c.AreaDestino, categoria: c.Categoria, urgencia: c.Urgencia,
-    descricao: c.Descricao, temFoto: !!c.FotoId, status: c.Status, dataInicio: iso_(c.DataInicio),
+    descricao: c.Descricao, temFoto: !!c.FotoId, nFotos: idsFotos_(c).length, status: c.Status, dataInicio: iso_(c.DataInicio),
     dataResolucao: iso_(c.DataResolucao), resolucao: c.Resolucao,
     ultimaAtualizacao: iso_(c.UltimaAtualizacao), atualizadoPor: c.AtualizadoPor,
     origem: c.Origem || ORIGEM_PUBLICA,
